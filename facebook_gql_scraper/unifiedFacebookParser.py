@@ -2114,7 +2114,7 @@ def parse_facebook_payload(json_input) -> Optional[ParsedResponse]:
     # Ad Collation
     if "ad_library_main" in data_block and "collation_results" in data_block.get("ad_library_main"):
         return ParsedResponse(
-            operation="AdLibraryV3AdCollationDetailsQuery",
+            operation="AdLibraryAdCollationDetailsQuery",
             parsed_data=parse_ad_collation(data),
         )
     

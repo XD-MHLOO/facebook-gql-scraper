@@ -716,6 +716,7 @@ class ProfileCometHeaderQueryGraphQL(FacebookGraphQL):
     REFERENCE_PAGE_URL = "https://www.facebook.com/ajax/bootloader-endpoint/?modules=ProfileCometHeader.react"
 
     VARIABLES = {
+        "isViewingSelf": False,
         "scale": 1,
         "selectedID": None,
         "selectedSpaceType": "profile",
@@ -1506,11 +1507,11 @@ class AdLibrarySearchPaginationQueryGraphQL(FacebookGraphQL):
 
         return super().send(variables)
 
-class AdLibraryV3AdCollationDetailsQueryGraphQL(FacebookGraphQL):
+class AdLibraryAdCollationDetailsQueryGraphQL(FacebookGraphQL):
     """Ads Collation Details"""
 
     OPERATION_NAME = (
-        "AdLibraryV3AdCollationDetailsQuery"
+        "AdLibraryAdCollationDetailsQuery"
     )
     REFERENCE_PAGE_URL = "https://www.facebook.com/ajax/bootloader-endpoint/?modules=AdLibraryFoundationRoot.react"
 
