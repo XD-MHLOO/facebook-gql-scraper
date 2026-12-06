@@ -1,6 +1,6 @@
 # Facebook GraphQL Scraper
 
-Scrape Facebook GraphQL data without an API key — profiles, posts, comments, reactions, groups, marketplace, search_engine.
+Scrape Facebook GraphQL data without an API key — profiles, posts, comments, reactions, groups, marketplace, advertisement, search_engine.
 
 Inspired by [facebook-graphql-scraper](https://github.com/FaustRen/facebook-graphql-scraper).
 > I couldn't find a free Facebook scraper that was still working, so I decided to build one :)

@@ -312,7 +312,7 @@ class ParserPartnerSeller(_Base):
     seller_positive_ratings_pct: Optional[float] = None
     seller_member_since: Optional[int] = None
     number_of_sold_listings: Optional[int] = None
-    average_ship_time: Optional[str] = None
+    average_ship_time: Optional[int] = None
 
 
 class ParserMarketplaceListing(_Base):

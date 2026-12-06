@@ -28,7 +28,7 @@ from .facebookGraphql import (
     CometPhotoRootContentQueryGraphQL,
     GroupsCometMediaPhotosTabGridQueryGraphQL,
     GroupsCometMediaVideosTabGridQueryGraphQL,
-    AdLibraryV3AdCollationDetailsQueryGraphQL,
+    AdLibraryAdCollationDetailsQueryGraphQL,
     AdLibrarySearchPaginationQueryGraphQL,
     AdLibraryMobileFocusedStateProviderRefetchQueryGraphQL
 )
@@ -224,7 +224,7 @@ class PartnerSeller(NamedTuple):
     :ivar number_of_sold_listings: Number of sold listings.
     :vartype number_of_sold_listings: int or None
     :ivar average_ship_time: Average shipping time.
-    :vartype average_ship_time: str or None
+    :vartype average_ship_time: int or None
     """
 
     profile: Optional["Profile"] = None
@@ -235,7 +235,7 @@ class PartnerSeller(NamedTuple):
     seller_positive_ratings_pct: Optional[float] = None
     seller_member_since: Optional[int] = None
     number_of_sold_listings: Optional[int] = None
-    average_ship_time: Optional[str] = None
+    average_ship_time: Optional[int] = None
 
 class AdImage(NamedTuple):
     image_url: Optional[str] = None
@@ -3846,7 +3846,7 @@ class Advertisement(FacebookModel):
                 },
             )
         
-        ad_collation_graphql = AdLibraryV3AdCollationDetailsQueryGraphQL(self._context)
+        ad_collation_graphql = AdLibraryAdCollationDetailsQueryGraphQL(self._context)
 
         def request_fn(cursor):
             return ad_collation_graphql.send(
