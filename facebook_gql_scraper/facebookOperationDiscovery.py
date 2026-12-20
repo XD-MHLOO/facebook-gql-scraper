@@ -266,7 +266,8 @@ class FacebookOperationDiscovery:
                     exc_info=True,
                 )
 
-        operations = self._collect(runtime)
+        target = None if self.diagnostics else operation_name
+        operations = self._collect(runtime, target_operation=target)
 
         if self.diagnostics:
             self._dump_operations(operations)
@@ -368,9 +369,9 @@ class FacebookOperationDiscovery:
     # GraphQL operation collection
     # -----------------------------------------------------------------------
 
-    def _collect(self, runtime) -> dict:
+    def _collect(self, runtime, target_operation) -> dict:
         script = r"""
-        (function() {
+        (function(target) {
             var R = __registry;
             var req = require;
             var names = Object.keys(R);
@@ -412,20 +413,14 @@ class FacebookOperationDiscovery:
                 return defaults;
             }
 
-            function getRuntimeArgs(docId) {
-                var result = {};
-
-                if (!docId) return result;
+            function collectRuntimeArgs(docIdSet) {
+                var byDocId = {};
 
                 names.forEach(function(name) {
                     if (!name.endsWith(".entrypoint")) return;
 
                     var entrypoint = safeRequire(name);
-
-                    if (!entrypoint ||
-                        typeof entrypoint.getPreloadProps !== "function") {
-                        return;
-                    }
+                    if (!entrypoint || typeof entrypoint.getPreloadProps !== "function") return;
 
                     try {
                         var props = entrypoint.getPreloadProps({
@@ -438,19 +433,19 @@ class FacebookOperationDiscovery:
 
                         Object.keys(queries).forEach(function(key) {
                             var ref = queries[key] || {};
-                            var params = ref.parameters
-                                && ref.parameters.params;
+                            var params = ref.parameters && ref.parameters.params;
 
-                            if (!params || params.id !== docId || !ref.variables) {
-                                return;
-                            }
+                            if (!params || !docIdSet[params.id] || !ref.variables) return;
 
-                            Object.assign(result, ref.variables);
+                            Object.assign(
+                                byDocId[params.id] || (byDocId[params.id] = {}),
+                                ref.variables
+                            );
                         });
                     } catch (_) {}
                 });
 
-                return result;
+                return byDocId;
             }
 
             function getProvidedVariables(op) {
@@ -493,11 +488,23 @@ class FacebookOperationDiscovery:
             });
 
             var output = {};
+            var docIds = {};
+
+            // 1. first pass: collect docIds for all operations
+            Object.keys(operations).forEach(function(op) {
+                if (target && op !== target) return;
+                var id = getDocId(op);
+                if (id) docIds[id] = true;
+            });
+
+            // 2. one pass over entrypoints for the whole docId set
+            var runtimeArgsByDocId = collectRuntimeArgs(docIds);
 
             Object.keys(operations).forEach(function(op) {
+                if (target && op !== target) return;
                 var docId = getDocId(op);
                 var defaults = getSchemaDefaults(op);
-                var runtimeArgs = getRuntimeArgs(docId);
+                var runtimeArgs = runtimeArgsByDocId[docId] || {};
                 var args = {};
 
                 // Schema defaults, overridden by runtime variables.
@@ -534,10 +541,10 @@ class FacebookOperationDiscovery:
             });
 
             return JSON.stringify(output);
-        })()
+        })
         """
 
-        return json.loads(runtime.eval(script))
+        return json.loads(runtime.call(script, target_operation))
 
     # -----------------------------------------------------------------------
     # Relay provider resolution

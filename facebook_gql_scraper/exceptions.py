@@ -90,6 +90,28 @@ class EmptyNodeError(FacebookGqlScraperException):
 
 class RateLimitExceededError(FacebookGqlScraperException):
     """Facebook rate limit was exceeded. Requests are temporarily restricted."""
+
+# Auth
+class InvalidCredentialsError(FacebookGqlScraperException):
+    """The provided identifier/password combination was rejected by Facebook."""
+
+class UnsupportedChallengeError(FacebookGqlScraperException):
+    """Facebook presented challenge type the SDK does not support."""
+
+# Captcha
+class CaptchaRequiredError(FacebookGqlScraperException):
+    """Facebook requires a captcha but no ``on_captcha`` handler was provided."""
+
+class CaptchaFailedToSolveError(FacebookGqlScraperException):
+    """The ``on_captcha`` handler returned no token or the solver failed."""
+
+class CaptchaRejectedError(FacebookGqlScraperException):
+    """Facebook rejected the captcha token returned by ``on_captcha``."""
+
+# Two-factor 
+class TwoFactorAuthenticationError(FacebookGqlScraperException):
+    """Facebook two-factor authentication still incorrect after the maximum number of attempts."""
+
 # ---------- invalid usage ----------
 
 class InvalidUsageError(FacebookGqlScraperException, ValueError):

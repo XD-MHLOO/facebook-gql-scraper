@@ -6,8 +6,14 @@ logging.basicConfig(
 )
 
 import unittest
+import os
+
+from dotenv import load_dotenv
+import pyotp
+
 import facebook_gql_scraper as fgs
 
+load_dotenv()
 
 # ============================================================
 # Test constants
@@ -16,13 +22,12 @@ import facebook_gql_scraper as fgs
 PROFILE_ID = "100044296486382"
 PROFILE_USERNAME = "Cristiano"
 # FRIENDS_PROFILE_ID = "123"
-
 POST_ID = "2397851114308533"
 MEDIA_POST_ID = "1109890145162796"
-
 COMMENT_ID = "2398004820959829"
-
 GROUP_ID = "2781022932139267"
+PAGE_ID = "51752540096"
+AD_ID = "2388927751645629"
 
 MAX_POSTS = 10
 MAX_PHOTOS = 10
@@ -37,13 +42,99 @@ MAX_GROUP_MEMBERS = 50
 MAX_GROUP_POSTS = 10
 MAX_SEARCH_RESULTS = 10
 MAX_MARKETPLACE_RESULTS = 10
-PAGE_ID = "51752540096"
-AD_ID = "2388927751645629"
+
+COOKIE_FILE="test_facebook_cookies.json"
+
+# ============================================================
+# Authentication callbacks
+# ============================================================
+
+def my_on_captcha(props: fgs.CaptchaProps) -> str:
+    from twocaptcha import TwoCaptcha
+    from twocaptcha.exceptions.api import ApiException
+
+    solver = TwoCaptcha(os.environ["TWOCAPTCHA_API_KEY"])
+
+    try:
+        if props.captcha_type == "ARKOSE_CAPTCHA":
+            return solver.funcaptcha(
+                sitekey=props.pk,
+                url=props.iframe_url,
+                surl=props.surl,
+                userAgent=props.user_agent,
+            )["code"]
+
+        if props.captcha_type == "GOOGLE_RECAPTCHA":
+            return solver.recaptcha(
+                version="v2",
+                sitekey=props.sitekey,
+                url=props.iframe_url,
+                enterprise=1,
+                action=props.action,
+                invisible=0,
+                userAgent=props.user_agent,
+            )["code"]
+
+        if props.captcha_type == "TEXT_CAPTCHA":
+            import io
+            import numpy as np
+            from pydub import AudioSegment
+            from moonshine_voice import Transcriber, get_model_for_language
+            import re
+
+            DIGITS = {
+                "zero": "0", "oh": "0", "one": "1", "two": "2", "three": "3", "four": "4",
+                "five": "5", "six": "6", "seven": "7", "eight": "8", "nine": "9",
+            }
+
+            # Decode MP3 as mono float32 in [-1, 1]
+            audio = AudioSegment.from_file(io.BytesIO(props.mp3_bytes), format="mp3").set_channels(1)
+            samples = np.asarray(audio.get_array_of_samples(), dtype=np.float32)
+            samples /= 1 << (8 * audio.sample_width - 1)
+
+            # Load Moonshine model
+            model_path, model_arch = get_model_for_language("en")
+            transcriber = Transcriber(model_path=model_path, model_arch=model_arch)
+
+            # Transcribe
+            result = transcriber.transcribe_without_streaming(samples, audio.frame_rate)
+            text = " ".join(line.text.strip() for line in result.lines if line.text and line.text.strip())
+            logging.info("Recognized text: %s", text)
+
+            # Convert number words to digits
+            tokens = re.findall(r"\d|[a-z]+", text.lower())
+            number = "".join(DIGITS.get(t, t if t.isdigit() else "") for t in tokens)
+            logging.info("Number: %s", number)
+
+            return number
+        
+    except ApiException as e:
+        logging.error("Failed to solve CAPTCHA: %s", e)
+        return ""
+
+    return ""
+
+
+def my_on_2fa() -> tuple[str, str]:
+    return "TOTP", pyotp.TOTP(os.environ["2FA_SETUP_KEY"]).now()
 
 class TestFacebook(unittest.TestCase):
 
-    def setUp(self):
-        self.fbContext = fgs.FacebookContext(cookies_file="facebook_cookies.json", debug=True)
+    @classmethod
+    def setUpClass(cls):
+        cls.fbContext = fgs.FacebookContext(
+            login=True,
+            credentials=(os.environ["FB_EMAIL"], os.environ["FB_PASSWORD"]),
+            cookies_file=COOKIE_FILE, # empty cookie file on purpose to trigger login
+            on_captcha=my_on_captcha,
+            on_2fa=my_on_2fa,
+            debug=True
+        )
+
+        # Trigger a request.
+        _ = fgs.Post.from_post_id(cls.fbContext, post_id=POST_ID)
+
+        assert cls.fbContext._login_state == fgs.LoginState.AUTHENTICATED
 
     # ========================================================
     # Profile

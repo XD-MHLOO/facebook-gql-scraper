@@ -1131,7 +1131,7 @@ class Post(PostBase):
 
         # Facebook will redirect this URL to the actual post URL.
         url = f"https://web.facebook.com/{pfbid}"
-        res = context.get(url)
+        res = context.get(url, priotize_auth=True)
 
         final_url = res.url
 
@@ -1953,7 +1953,7 @@ class Profile(FacebookModel):
         :rtype: Profile
         """
 
-        res = context.get(f"https://web.facebook.com/{username}")
+        res = context.get(f"https://web.facebook.com/{username}", priotize_auth=True)
         match = re.search(r'"userID"\s*:\s*"(\d+)"', res.text)
         user_id = match.group(1) if match else None
 
@@ -2940,7 +2940,7 @@ class Group(FacebookModel):
         :rtype: Group
         """
 
-        res = context.get(f"https://web.facebook.com/groups/{groupname}")
+        res = context.get(f"https://web.facebook.com/groups/{groupname}", priotize_auth=True)
         match = re.search(r'"groupID"\s*:\s*"(\d+)"', res.text)
         group_id = match.group(1) if match else None
         if group_id:

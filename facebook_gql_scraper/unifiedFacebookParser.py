@@ -1907,6 +1907,101 @@ def parse_ad_library_search(data: dict) -> ParserAdsPage:
         )
     )
 
+def parse_caa_login_form(data: dict) -> ParserCaaLoginForm:
+    data = data.get("data")
+    return ParserCaaLoginForm(
+        # lsd = data.get("caa_login_form_data").get("lsd").get("value"),
+        lgnrnd = data.get("caa_login_form_data").get("lgnrnd"),
+        public_key = data.get("caa_password_encryption_data").get("encryption_data").get("public_key"),
+        key_id = data.get("caa_password_encryption_data").get("encryption_data").get("key_id"),
+    )
+
+
+def parse_caa_login_web(data: dict) -> ParserCaaLoginWeb:
+    data = data.get("data")
+    error_message = data.get("caa_login_web").get("error_message")
+    if error_message:
+        error_message = error_message.get("text")
+    return ParserCaaLoginWeb(
+        error_code = data.get("caa_login_web").get("error_code"),
+        error_message = error_message,
+        redirect_uri = data.get("caa_login_web").get("redirect_uri"),
+    )
+
+# Captcha
+
+def parse_captcha_verify_res(data_captcha) -> ParserCaptchaRes:
+    
+    return ParserCaptchaRes(
+        is_success = data_captcha.get("is_success"),
+        redirect_uri = data_captcha.get("redirect_uri"),
+    )
+
+def parse_arkose_captcha_verify_res(data: dict) -> ParserCaptchaRes:
+    xfb_validate_arkose_captcha = data.get("data").get("xfb_validate_arkose_captcha")
+    return parse_captcha_verify_res(xfb_validate_arkose_captcha)
+
+def parse_recaptcha_captcha_verify_res(data: dict) -> ParserCaptchaRes:
+    xfb_validate_google_recaptcha =  data.get("data").get("xfb_validate_google_recaptcha")
+    return parse_captcha_verify_res(xfb_validate_google_recaptcha)
+
+def parse_textcaptcha_captcha_verify_res(data: dict) -> ParserCaptchaRes:
+    xfb_validate_text_captcha_response =  data.get("data").get("xfb_validate_text_captcha_response")
+    return parse_captcha_verify_res(xfb_validate_text_captcha_response)
+
+def parse_renew_textcaptcha_res(data: dict) -> ParserTextCaptchaRenewRes:
+    xfb_set_up_new_text_captcha_details =  data.get("data").get("xfb_set_up_new_text_captcha_details")
+
+    return ParserTextCaptchaRenewRes(
+        captcha_audio_uri = xfb_set_up_new_text_captcha_details.get("captcha_audio_uri"),
+        captcha_persist_data = xfb_set_up_new_text_captcha_details.get("captcha_persist_data"),
+        text_captcha_image_uri = xfb_set_up_new_text_captcha_details.get("text_captcha_image_uri")
+    )
+
+# def parse_logout_info(data: dict) -> ParserLogOutInfo:
+#     data = data.get("data")
+#     return ParserLogOutInfo(
+#         logout_hash = data.get("viewer").get("logout_hash"),
+#     )
+
+def parse_otp_res(data: dict) -> ParserOtpRes:
+    data = data.get("data")
+    xfb_two_factor_login_validate_code = data.get("xfb_two_factor_login_validate_code")
+
+    is_code_valid = None
+    if xfb_two_factor_login_validate_code:
+        is_code_valid = xfb_two_factor_login_validate_code.get("is_code_valid")
+    return ParserOtpRes(
+        is_code_valid = is_code_valid,
+    )
+
+
+# def parse_2fa_challenge_picker(data: dict) -> Parser2faChallengePicker:
+#     data = data.get("data")
+#     xfb_two_factor_login_methods = data.get("xfb_two_factor_login_methods")
+
+#     return Parser2faChallengePicker(
+#         methods = [ m.get("method")  for m in  xfb_two_factor_login_methods.get("methods") ],
+#     )
+
+# def parse_send_otp_notif_res(data: dict) -> ParserSendOtpNotifRes:
+#     data = data.get("data")
+#     xfb_two_step_verification_send_notification = data.get("xfb_two_step_verification_send_notification")
+
+#     return ParserSendOtpNotifRes(
+#         is_success = xfb_two_step_verification_send_notification.get("is_code_valid"),
+#         error_message = xfb_two_step_verification_send_notification.get("error_message"),
+#     )
+
+def parse_remember_device_res(data: dict) -> ParserRememberDeviceRes:
+    data = data.get("data")
+    xfb_two_factor_login_remember_browser = data.get("xfb_two_factor_login_remember_browser")
+
+    return ParserRememberDeviceRes(
+        is_success = xfb_two_factor_login_remember_browser.get("is_success"),
+    )
+
+
 def parse_facebook_payload(json_input) -> Optional[ParsedResponse]:
     """Dispatch a Facebook GraphQL response to its matching parser by schema fingerprint."""
 
@@ -2117,7 +2212,89 @@ def parse_facebook_payload(json_input) -> Optional[ParsedResponse]:
             operation="AdLibraryAdCollationDetailsQuery",
             parsed_data=parse_ad_collation(data),
         )
+
+
+    # Login Prerequisite Info
+    if "caa_login_form_data" in data_block:
+        return ParsedResponse(
+            operation="CAAFetaAYMHPasswordEntryQuery",
+            parsed_data=parse_caa_login_form(data),
+        )
+
+    # Login
+    if "caa_login_web" in data_block:
+        return ParsedResponse(
+            operation="useCDSWebLoginMutation",
+            parsed_data=parse_caa_login_web(data),
+        )
+
+    # Arkose verify
+    if "xfb_validate_arkose_captcha" in data_block:
+        return ParsedResponse(
+            operation="useTwoStepVerificationArkoseCaptchaValidateGraderMutation",
+            parsed_data=parse_arkose_captcha_verify_res(data),
+        )
+
+    # Recaptcha verify
+    if "xfb_validate_google_recaptcha" in data_block:
+        return ParsedResponse(
+            operation="useTwoStepVerificationGoogleReCaptchaValidateGraderMutation",
+            parsed_data=parse_recaptcha_captcha_verify_res(data),
+        )
+
+    # Text Captcha verify
+    if "xfb_validate_text_captcha_response" in data_block:
+        return ParsedResponse(
+            operation="useTwoStepVerificationTextCaptchaValidateCodeMutation",
+            parsed_data=parse_textcaptcha_captcha_verify_res(data),
+        )
+
+    # Text Captcha renew
+    if "xfb_set_up_new_text_captcha_details" in data_block:
+        return ParsedResponse(
+            operation="useTwoStepVerificationTextCaptchaNewCodeMutation",
+            parsed_data=parse_renew_textcaptcha_res(data),
+        )
+
+    # Account Logout info
     
+    # if "logout_whitelist" in data_block:
+    #     return ParsedResponse(
+    #         operation="CometProfileSwitcherListQuery",
+    #         parsed_data=parse_logout_info(data),
+    #     )
+
+    if "xfb_two_factor_login_validate_code" in data_block:
+        return ParsedResponse(
+            operation="useTwoFactorLoginValidateCodeMutation",
+            parsed_data=parse_otp_res(data),
+        )
+
+    # if "xfb_two_factor_login_methods" in data_block:
+    #     return ParsedResponse(
+    #         operation="TwoStepVerificationChallengePickerDialogQuery",
+    #         parsed_data=parse_2fa_challenge_picker(data),
+    #     )
+
+    # if "xfb_two_step_verification_send_notification" in data_block:
+    #     return ParsedResponse(
+    #         operation="useTwoStepVerificationSendCodeMutation",
+    #         parsed_data=parse_send_otp_notif_res(data),
+    #     )
+
+    if "xfb_two_factor_login_remember_browser" in data_block:
+        return ParsedResponse(
+            operation="useTwoFactorLoginRememberBrowserMutationGraphQL",
+            parsed_data=parse_remember_device_res(data),
+        )
+    
+    # if "init_conversational_support_attempt_for_2fa" in data_block:
+    #     return ParsedResponse(
+    #         operation="ConversationalSupport2FAChatExperienceQuery",
+    #         parsed_data={},
+    #     )
+
+
     # Unrecognized Schema
     return None
 

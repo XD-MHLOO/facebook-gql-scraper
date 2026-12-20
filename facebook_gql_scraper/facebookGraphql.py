@@ -1,44 +1,114 @@
-import json
 import base64
+import json
 import logging
 import os
 import re
-from datetime import datetime, timezone, timedelta, date
-from typing import Optional, Literal
+import secrets
+import time
+import uuid
+
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
+from enum import Enum, auto
+from typing import Callable, Literal, Optional
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 import requests
-from urllib.parse import quote
+from bs4 import BeautifulSoup
+from requests.cookies import create_cookie
 
 from . import __version__
-from .facebookConsolidater import consolidate_jsonl
-from .unifiedFacebookParser import parse_facebook_payload, json_default
+from .encrypt_password import encrypt_password
 from .exceptions import (
+    CaptchaFailedToSolveError,
+    CaptchaRejectedError,
+    CaptchaRequiredError,
     DocIdStillInvalidError,
-    DtsgTokenStillInvalidError,
     DtsgTokenFetchError,
-    LsdTokenFetchError,
-    SessionExpiredError,
-    SchemaChangedError,
+    DtsgTokenStillInvalidError,
     EmptyNodeError,
+    InvalidCredentialsError,
+    LoginRequiredError,
+    LsdTokenFetchError,
     RateLimitExceededError,
-    LoginRequiredError
+    SchemaChangedError,
+    SessionExpiredError,
+    TwoFactorAuthenticationError,
+    UnsupportedChallengeError,
 )
+from .facebookConsolidater import consolidate_jsonl
 from .facebookNoiseRemoval import remove_raw_facebook_json_noise
 from .facebookOperationDiscovery import FacebookOperationDiscovery
+from .spoof_signals import spoof_signals
+from .unifiedFacebookParser import json_default, parse_facebook_payload
+from facebook_gql_scraper.parserModels import *
 
 logger = logging.getLogger(__name__)
 
+@dataclass(frozen=True)
+class CaptchaProps:
+    """Captcha challenge details handed to ``on_captcha``.
 
+    Fields:
+        captcha_type: e.g. "ARKOSE_CAPTCHA", "GOOGLE_RECAPTCHA", "TEXT_CAPTCHA".
+        consent_param: Facebook consent token for this challenge.
+        iframe_url: URL of the ``fbsbx.com`` iframe that loads the CAPTCHA challenge.
+        response: HTTP response containing the CAPTCHA challenge.
+        user_agent: UA used for the iframe fetch.
+        sitekey: reCAPTCHA site key (GOOGLE_RECAPTCHA only).
+        action: reCAPTCHA action (GOOGLE_RECAPTCHA only).
+        pk: Arkose public key (ARKOSE_CAPTCHA only).
+        surl: Arkose surl host (ARKOSE_CAPTCHA only).
+        image_bytes: CAPTCHA image (TEXT_CAPTCHA only).
+        mp3_bytes: CAPTCHA audio (TEXT_CAPTCHA only).
+    """
+    captcha_type: Literal["ARKOSE_CAPTCHA", "GOOGLE_RECAPTCHA", "TEXT_CAPTCHA"]
+    user_agent: str
+    response: requests.Response
+    consent_param: str | None = None
+    iframe_url: str | None = None
+    sitekey: str | None = None
+    action: str | None = None
+    pk: str | None = None
+    surl: str | None = None
+    image_bytes: str | None = None
+    mp3_bytes: str | None = None
+
+    
+class LoginState(Enum):
+    UNAUTHENTICATED = auto()
+    TWO_FACTOR_AUTHENTICATING = auto()
+    AUTHENTICATED = auto()
+    
 class FacebookContext:
     """
     Facebook request context.
 
     Manages the shared session, cookies, and GraphQL request state.
 
+    :param login: Whether to enable login functionality. If ``True``, existing cookies are loaded (if provided) and credential login is attempted when the session is unauthenticated, provided ``credentials`` are supplied. If ``False``, cookies are not loaded and credential login is disabled.
+    :param credentials: Tuple containing the Facebook email/phone/username and password, e.g. ``("user@example.com", "mypassword")``
     :param cookies_file: Path to the Facebook cookies JSON file.
-    :param state_file: Path to the saved Facebook request state.
+    :param state_file: Path to the saved Facebook request state. (Saves Graphql doc ids and params for reusing)
     :param user_agent: User-Agent used for Facebook requests.
-    :param proxy: Proxy URL used for Facebook HTTP/HTTPS requests. Supports proxies with optional authentication, e.g. ``http://user:password@host:port``.
+    :param on_captcha: Callback invoked when Facebook presents a CAPTCHA challenge.
+        Receives a :class:`CaptchaProps` object and must return the solved CAPTCHA
+        token as a string, or an empty string if solving fails.
+        Example::
+
+            def on_captcha(props: CaptchaProps) -> str:
+                return solve_captcha(props)
+
+    :param on_2fa: Callback invoked when Facebook requires two-factor authentication.
+        Takes no arguments and must return a tuple containing the authentication
+        method and code. The method must be ``"TOTP"`` or ``"BACKUP_CODES"``.
+        Example::
+
+            def on_2fa() -> tuple[str, str]:
+                return "TOTP", generate_totp_code()
+    :param max_captcha_attempts: Maximum number of CAPTCHA solving attempts.
+    :param max_2fa_attempts: Maximum number of two-factor authentication solving attempts.
+    :param proxy: Proxy URL used for Facebook HTTP/HTTPS requests.
     :param quiet: Whether to suppress progress messages.
     :param debug: Whether to save debug request/response data.
     :param debug_dir: Directory for debug files.
@@ -46,33 +116,46 @@ class FacebookContext:
 
     def __init__(
         self,
-        cookies_file: Optional[str] = None,
+        login: bool = False,
+        credentials: tuple[str, str] | None = None,
+        cookies_file: Optional[str] = "facebook_cookies.json",
         state_file: str = "facebook_state.json",
         user_agent: Optional[str] = None,
+        on_captcha: Callable[[CaptchaProps], str] | None = None,
+        on_2fa: Callable[[], tuple[Literal["TOTP", "BACKUP_CODES"], str]] | None = None,
+        max_captcha_attempts: int = 10,
+        max_2fa_attempts: int = 10,
         proxy: Optional[str] = None,
         quiet: bool = False,
         debug: bool = False,
         debug_dir: str = "graphql_debug",
     ):
+        self.login = login
+        if credentials is not None:
+            if not (isinstance(credentials, tuple) and len(credentials) == 2):
+                raise ValueError("credentials must be (identifier, password)")
+        self.credentials = credentials
+        self.user_agent = user_agent if user_agent else (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/151.0.0.0 Safari/537.36"
+        )
+        self._on_captcha = on_captcha
+        if on_2fa:
+            self._on_2fa = on_2fa
+        self.max_captcha_attempts = max_captcha_attempts
+        self.max_2fa_attempts = max_2fa_attempts
         self.quiet = quiet
         self.debug = debug
         self.debug_dir = debug_dir
-        if user_agent is None:
-            user_agent = (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) "
-                "Chrome/151.0.0.0 Safari/537.36"
-            )
-        if cookies_file:
-            self.login = True
-        else:
-            self.login = False
 
+        self._login_state = LoginState.UNAUTHENTICATED
+        self._in_login_state = False
 
         self.session = requests.Session()
         self.session.headers.update(
             {
-                "user-agent": user_agent,
+                "user-agent": self.user_agent,
                 "accept": "*/*",
                 "accept-language": "en-GB,en-US;q=0.9,en;q=0.8",
                 "cache-control": "no-cache",
@@ -115,7 +198,8 @@ class FacebookContext:
         # --- csrf token (lazy, refreshed on demand) ---
         self.csrf_token = None
 
-        if self.login:
+        if self.login and self._cookies_file:
+            self._ensure_cookies_file()
             self._load_cookies()
         self._load_state()
 
@@ -124,28 +208,65 @@ class FacebookContext:
         if not self.quiet:
             print(message, flush=True)
 
-    def _load_cookies(self):
+    # Cookie Handling
+    def _ensure_cookies_file(self) -> None:
+        if not self._cookies_file:
+            return
+
+        if not os.path.exists(self._cookies_file):
+            os.makedirs(
+                os.path.dirname(os.path.abspath(self._cookies_file)),
+                exist_ok=True
+            )
+
+            with open(self._cookies_file, "w", encoding="utf-8") as f:
+                json.dump([], f)
+
+    def _load_cookies(self) -> None:
         """Load cookies from the cookies file into the session. No-op if file missing."""
         try:
             with open(self._cookies_file, "r", encoding="utf-8") as f:
                 raw_cookies = json.load(f)
         except FileNotFoundError as e:
-            raise FileNotFoundError(
-                f"Facebook cookies file not found: {self._cookies_file}"
-            ) from e
+            return
 
         except json.JSONDecodeError as e:
             raise ValueError(
                 f"Invalid JSON in cookies file: {self._cookies_file}"
             ) from e
 
-        cookies = {
-            c["name"]: c["value"] for c in raw_cookies if "name" in c and "value" in c
-        }
-        self.session.cookies.update(cookies)
+        for c in raw_cookies:
+            cookie = create_cookie(
+                name=c["name"],
+                value=c["value"],
+                domain=c.get("domain", ""),
+                path=c.get("path", "/"),
+                secure=c.get("secure", False),
+                expires=c.get("expires"),
+                rest=c.get("rest", {}),
+            )
 
+            self.session.cookies.set_cookie(cookie)
+
+    def _save_cookies(self):
+        cookies = [
+            {
+                "name": c.name,
+                "value": c.value,
+                "domain": c.domain,
+                "path": c.path,
+                "secure": c.secure,
+                "expires": c.expires,
+                "rest": c._rest,
+            }
+            for c in self.session.cookies
+        ]
+        with open(self._cookies_file, "w") as f:
+            json.dump(cookies, f, indent=2)
+
+    # State Handling
     def _load_state(self):
-        """Attempt to load previously-saved state (operations + fb_dtsg)."""
+        """Attempt to load previously-saved state (operations)."""
         try:
             with open(self._state_file, "r", encoding="utf-8") as f:
                 state = json.load(f)
@@ -163,8 +284,6 @@ class FacebookContext:
             return
 
         self.operations = state.get("operations") or {}
-        if self.login:
-            self.csrf_token = state.get("fb_dtsg")
 
     def _save_state(self):
         """Persist operation doc-ids and the dtsg token to disk."""
@@ -173,27 +292,14 @@ class FacebookContext:
             state = {
                 "version": __version__,
                 "operations": self.operations,
-                "fb_dtsg": None,
             }
-
-            if self.login:
-                state["fb_dtsg"] = self.csrf_token
 
             json.dump(
                 state,
                 f, indent=2, ensure_ascii=False,
             )
 
-    def _check_session_dead(self, response) -> bool:
-        """Return True if the session is dead, False otherwise."""
-        all_headers = response.headers
-        set_cookie = all_headers.get("set-cookie", "") or ""
-
-        if ("c_user=deleted" in set_cookie):
-           return True
-        
-        return False
-
+    # Response Error Handling
     def _classify_error(self, response) -> Optional[str]:
         """Return 'schema', 'doc_id', or None from a GraphQL error response."""
         try:
@@ -230,6 +336,7 @@ class FacebookContext:
                 
         return None
 
+    # Post GraphQL internal relay args Handling
     def _populate_pv_args(self, record: dict, variables: dict) -> dict:
         """
         Return {pvName: domain} for internal Relay pv args in the discovered
@@ -248,10 +355,7 @@ class FacebookContext:
 
         return absent
 
-    # ------------------------------------------------------------------
-    # dtsg handling
-    # ------------------------------------------------------------------
-
+    # Csrf Token Handling
     def _get_csrf_token(self) -> str:
         """Return a cached dtsg token, fetching one from www.facebook.com if needed."""
         if self.csrf_token:
@@ -259,27 +363,25 @@ class FacebookContext:
 
         self.progress("Fetching csrf_token ...")
 
-
-        if self.login:
-            html = self.get("https://www.facebook.com").text
+        html = self.get("https://www.facebook.com", {
+            "sec-fetch-dest": "document",
+            "sec-fetch-mode": "navigate",
+        }).text
+        
+        if self._login_state == LoginState.AUTHENTICATED:
             
             m = re.search(r'"DTSGInitialData",\[\],\{"token":"([^"]+)"', html)
 
             if not m:
                 raise DtsgTokenFetchError("Could not find fb_dtsg")
         else:
-            html = self.get("https://www.facebook.com", {
-                "sec-fetch-dest": "document",
-                "sec-fetch-mode": "navigate",
-            }).text
 
             m = re.search(r'"LSD",\[\],\{"token":"([^"]+)"', html)
             
             if not m:
                 raise LsdTokenFetchError("Could not find lsd")
-            
+
         self.csrf_token = m.group(1)
-        self._save_state()
         return self.csrf_token
 
     def _is_csrf_token_invalid(self, response) -> bool:
@@ -312,14 +414,10 @@ class FacebookContext:
         token = self._extract_dtsg_from_response(response)
         if token:
             self.csrf_token = token
-            self._save_state()
             return True
         return False
 
-    # ------------------------------------------------------------------
-    # Doc-id resolution
-    # ------------------------------------------------------------------
-
+    # Doc Id Resolution Handling
     def _resolve_doc_id(self, operation_name: str, reference_page_url: str) -> str:
         """
         Return the doc_id for the given operation, using caches where possible.
@@ -349,15 +447,33 @@ class FacebookContext:
     def _invalidate_doc_id(self, operation_name: str):
         """Drop a stale doc_id from both caches, and persist."""
         self.operations.pop(operation_name, None)
-
         self._save_state()
+
+    # Auth Handling
+    def _on_2fa(self) -> tuple[Literal["TOTP", "BACKUP_CODES"], str]:
+        code = input("Enter 2FA code (6 digits otp/ backup code): ").strip().replace(" ", "")
+        method = "TOTP" if code.isdigit() and len(code) == 6 else "BACKUP_CODES"
+        return method, code
+    
+    def _sync_logged_in(self) -> None:
+        c_user = self.session.cookies.get("c_user")
+        if bool(c_user) and c_user.isdigit():
+            self._login_state = LoginState.AUTHENTICATED
+        elif self._login_state != LoginState.TWO_FACTOR_AUTHENTICATING:
+            self._login_state = LoginState.UNAUTHENTICATED
+
+    def _reauthenticate(self) -> None:
+            if self.credentials is None:
+                raise SessionExpiredError("Facebook Cookies are expired.")
+            else:
+                self._login_account()
 
     def reload_cookies(self):
         """Re-read the cookies file into the current session."""
         self.session.cookies.clear()
         self._load_cookies()
 
-    def get(self, url, headers={}):
+    def get(self, url, headers={}, params={}, priotize_auth=False):
         """
         GET a Facebook HTML page as a browser navigation.
 
@@ -372,17 +488,20 @@ class FacebookContext:
         
         response = self.session.get(
             url,
-            headers=headers
+            headers=headers,
+            params=params
         )
 
         if self.debug:
             self.debug_response(
                 response=response,
             )
-        
-        if self._check_session_dead(response):
-            raise SessionExpiredError("Facebook Cookies are expired.")
 
+        self._sync_logged_in()
+        if priotize_auth and self.login and (self._login_state == LoginState.UNAUTHENTICATED) and not self._in_login_state:
+            self._reauthenticate()
+            return self.get(url, headers, params, priotize_auth)
+        
         return response
 
 
@@ -417,7 +536,8 @@ class FacebookContext:
         }
 
         csrf_token = self._get_csrf_token()
-        if self.login:
+
+        if self.login and self._login_state in (LoginState.TWO_FACTOR_AUTHENTICATING, LoginState.AUTHENTICATED):
             payload["fb_dtsg"] = csrf_token
 
         self.progress(f"Sending FacebookGql Request ...")
@@ -435,9 +555,16 @@ class FacebookContext:
                 operation_name,
                 doc_id,
             )
-        
-        if self.login and self._check_session_dead(response):
-            raise SessionExpiredError("Facebook Cookies are expired.")
+
+        self._sync_logged_in()
+        if self.login and (self._login_state == LoginState.UNAUTHENTICATED) and not self._in_login_state:
+            self._reauthenticate()
+            return self.post_graphql(
+                operation_name,
+                reference_page_url,
+                variables,
+                _retried_count=_retried_count,
+            )
 
         reason = self._classify_error(response)
 
@@ -479,16 +606,17 @@ class FacebookContext:
             raise LoginRequiredError(
                 "Login required: Facebook restricts access to this data to authenticated users."
             )
+
         # --- dtsg rejection ---
         if self._is_csrf_token_invalid(response):
             if _retried_count >= 1:
-                if self.login:
+                if (self._login_state == LoginState.AUTHENTICATED):
                     raise DtsgTokenStillInvalidError(
                         "still invalid after using a new fb_dstg token."
                     )
                 
             self.csrf_token = None
-            if self.login:
+            if (self._login_state == LoginState.AUTHENTICATED):
                 self.progress("Refreshing fb_dtsg token ...")
                 logger.info("Facebook rejected fb_dtsg, refreshing from error response")
 
@@ -526,7 +654,7 @@ class FacebookContext:
         """POST to a Facebook /ajax/navigation endpoint"""
         data = {
             "route_url": f"/profile.php?id={user_id}&sk={collection_name}",
-            "lsd": self.csrf_token
+            "lsd": self._get_csrf_token()
         }
 
         response = self.post("https://web.facebook.com/ajax/navigation/", data=data)
@@ -548,6 +676,300 @@ class FacebookContext:
             return None
 
         return parsed
+
+    def _login_account(self):
+        self._in_login_state = True
+
+        try:
+            def get_checkpoint(res):
+                for c in res.cookies:
+                    if c.name == "checkpoint":
+                        return c.value
+                return None
+
+            def load_captcha_props(captcha_type, consent_param, response, text_captcha_image_uri = None, captcha_audio_uri = None) -> CaptchaProps:
+
+                if captcha_type == "ARKOSE_CAPTCHA":
+                    iframe_url = "https://www.fbsbx.com/captcha/arkose/iframe"
+                    config_name = "pre_authentication_arkose_captcha_config"
+                    response = self.get(
+                        iframe_url,
+                        params={
+                            "referer": "https://www.facebook.com",
+                            "locale": "en_GB",
+                            "theme": "base",
+                            "captcha_client_config_name": config_name,
+                            "__cci": consent_param,
+                        },
+                    )
+                    soup = BeautifulSoup(response.text, "html.parser")
+                
+                    surl = "https://meta-api.arkoselabs.com"
+                    srcs = [
+                        tag["src"]
+                        for tag in soup.find_all("script", src=True)
+                        if tag["src"].startswith(surl)
+                    ]
+                    m = re.search(r"/v2/([0-9a-fA-F-]{36})/api\.js", srcs[0]) if srcs else None
+                    return CaptchaProps(
+                        captcha_type=captcha_type,
+                        user_agent=self.user_agent,
+                        response=response,
+                        consent_param=consent_param,
+                        iframe_url=iframe_url,
+                        pk=m.group(1) if m else None,
+                        surl=surl,
+                    )
+
+                if captcha_type ==  "GOOGLE_RECAPTCHA":
+                    iframe_url = "https://www.fbsbx.com/captcha/recaptcha/iframe"
+                    config_name = "pre_authentication_google_recaptcha_config"
+                    response = self.get(
+                        iframe_url,
+                        params={
+                            "referer": "https://www.facebook.com",
+                            "locale": "en_GB",
+                            "theme": "base",
+                            "captcha_client_config_name": config_name,
+                            "__cci": consent_param,
+                        },
+                    )
+                    soup = BeautifulSoup(response.text, "html.parser")
+                    div = soup.find("div", class_="g-recaptcha")
+                    return CaptchaProps(
+                        captcha_type=captcha_type,
+                        user_agent=self.user_agent,
+                        response=response,
+                        consent_param=consent_param,
+                        iframe_url=iframe_url,
+                        sitekey=div.get("data-sitekey") if div else None,
+                        action=div.get("data-action") if div else None,
+                    )
+
+                return CaptchaProps(
+                    captcha_type=captcha_type,
+                    user_agent=self.user_agent,
+                    response=response,
+                    image_bytes = self.get(text_captcha_image_uri).content,
+                    mp3_bytes = self.get(captcha_audio_uri).content,
+                )
+                
+
+            def verify_captcha(captcha_type, token, encrypted_context, persist_data=None) -> tuple[requests.Response, ParserCaptchaRes]:
+                if captcha_type == "ARKOSE_CAPTCHA":
+                    gql = UseTwoStepVerificationArkoseCaptchaValidateGraderMutationGraphQL(self)
+                    res = gql.send(user_agent=self.user_agent, captcha_response=token,
+                                encryptedContext=encrypted_context)
+                elif captcha_type == "GOOGLE_RECAPTCHA":
+                    gql = UseTwoStepVerificationGoogleReCaptchaValidateGraderMutationGraphQL(self)
+                    res = gql.send(user_agent=self.user_agent, captcha_response=token,
+                                encryptedContext=encrypted_context)
+                else: # TEXT_CAPTCHA
+                    gql = UseTwoStepVerificationTextCaptchaValidateCodeMutationGraphQL(self)
+                    res = gql.send(user_agent=self.user_agent, captcha_response=token,
+                            encryptedContext=encrypted_context, persist_data=persist_data)
+
+                parsed: ParserCaptchaRes = self.parse_graphql_response(res.text).parsed_data
+
+                return res, parsed
+
+            identifier, password = self.credentials
+
+            self.progress(f"Logging in account: {identifier}")
+
+            # Get Pre-Login Info
+            caa_login_form_graphql = CAAFetaAYMHPasswordEntryQueryGraphQL(self)
+            res_caa_login_form_graphql = caa_login_form_graphql.send()
+            parsed_caa_login_form_graphql: ParserCaaLoginForm = self.parse_graphql_response(res_caa_login_form_graphql.text).parsed_data
+
+            # Login
+            caa_login_web_graphql = UseCDSWebLoginMutationGraphQL(self)
+            time.sleep(10) # increase chances to avoid triggering captcha, or at least easier captcha "TEXT_CAPTCHA"
+            res_caa_login_web_graphql = caa_login_web_graphql.send(
+                identifier=identifier, 
+                password=password, 
+                user_agent=self.user_agent,
+                csrf_token=self.csrf_token,
+                lgnrnd=parsed_caa_login_form_graphql.lgnrnd,
+                public_key=parsed_caa_login_form_graphql.public_key,
+                key_id=parsed_caa_login_form_graphql.key_id,
+            )
+            parsed_caa_login_web_graphql: ParserCaaLoginWeb= self.parse_graphql_response(res_caa_login_web_graphql.text).parsed_data
+
+            # Solve Challenge (2FA, CAPTCHA)
+            checkpoint = get_checkpoint(res_caa_login_web_graphql)
+            redirect_uri = parsed_caa_login_web_graphql.redirect_uri
+            
+            qs = parse_qs(urlparse(redirect_uri).query)
+            if self._login_state == LoginState.UNAUTHENTICATED and "encrypted_context" not in qs:
+                raise InvalidCredentialsError(
+                    f"Login credential incorrect for {identifier!r}"
+                )
+            is_2fa_enabled = False
+            while (self._login_state == LoginState.UNAUTHENTICATED):
+
+                qs = parse_qs(urlparse(redirect_uri).query)
+
+                encrypted_context = qs["encrypted_context"][0]
+                checkpoint_response = self.get(redirect_uri)
+                
+                m = re.search(r'"xfb_two_factor_login_default_method":{"method":{"method":"([^"]+)"', checkpoint_response.text)
+                xfb_two_factor_login_default_method = m.group(1)
+                
+                self.progress(
+                    f"Login Challenge type: {xfb_two_factor_login_default_method}"
+                )
+                m = re.search(r'"consent_param":"([^"]+)"', checkpoint_response.text)
+                consent_param = m.group(1)
+
+                # Captcha Challenge
+                if xfb_two_factor_login_default_method in ("ARKOSE_CAPTCHA", "GOOGLE_RECAPTCHA", "TEXT_CAPTCHA"):
+
+                    if self._on_captcha is None:
+                        raise CaptchaRequiredError(
+                            f"Facebook requires a captcha ({xfb_two_factor_login_default_method}) but no on_captcha handler was provided. "
+                            f"Pass on_captcha=your_solver to FacebookContext(...) to handle it."
+                        )
+                    
+                    captcha_verified = False
+                    captcha_rejected = False
+
+
+                    text_captcha_image_uri = None
+                    captcha_audio_uri = None
+                    persist_data = None
+                    
+                    if xfb_two_factor_login_default_method == "TEXT_CAPTCHA":
+                        m = re.search(r'"text_captcha_image_uri":"([^"]+)"', checkpoint_response.text)
+                        text_captcha_image_uri = m.group(1).replace(r"\/", "/")
+                        
+                        m = re.search(r'"captcha_audio_uri":"([^"]+)"', checkpoint_response.text)
+                        captcha_audio_uri = m.group(1).replace(r"\/", "/")
+
+                        m = re.search(r'"captcha_persist_data":"([^"]+)"', checkpoint_response.text)
+                        persist_data = m.group(1)
+
+                    for attempt in range(1, self.max_captcha_attempts + 1):
+
+                        self.progress(
+                            f"Solving {xfb_two_factor_login_default_method} "
+                            f"({attempt}/{self.max_captcha_attempts} max attempts)"
+                        )
+
+                        # Obtain fresh CAPTCHA properties
+                            
+                        props = load_captcha_props(
+                            xfb_two_factor_login_default_method,
+                            consent_param,
+                            checkpoint_response,
+                            text_captcha_image_uri,
+                            captcha_audio_uri,
+                        )
+
+                        # Request token
+                        token = self._on_captcha(props)
+
+                        if not token:
+                            self.progress("CAPTCHA solver returned no token")
+                            continue
+                        
+                        res, parsed = verify_captcha(
+                            xfb_two_factor_login_default_method,
+                            token,
+                            encrypted_context,
+                            persist_data
+                        )
+
+                        checkpoint = get_checkpoint(res)
+                        redirect_uri = parsed.redirect_uri
+
+                        qs = parse_qs(urlparse(redirect_uri).query)
+
+                        if "encrypted_context" not in qs:
+                            captcha_rejected = True
+                            self.progress("CAPTCHA token was rejected")
+
+                            if xfb_two_factor_login_default_method == "TEXT_CAPTCHA":
+
+                                renew_text_captcha_graphql = UseTwoStepVerificationTextCaptchaNewCodeMutationGraphQL(self)
+                                res_renew_text_captcha_graphql =  renew_text_captcha_graphql.send(encryptedContext=encrypted_context, persist_data=persist_data)
+                                parsed_renew_text_captcha_graphql: ParserTextCaptchaRenewRes = self.parse_graphql_response(res_renew_text_captcha_graphql.text).parsed_data
+                                text_captcha_image_uri = parsed_renew_text_captcha_graphql.text_captcha_image_uri
+                                captcha_audio_uri = parsed_renew_text_captcha_graphql.captcha_audio_uri
+                                persist_data = parsed_renew_text_captcha_graphql.captcha_persist_data
+                            continue
+
+                        # Verification succeeded
+                        captcha_verified = True
+                        break
+
+                    if not captcha_verified:
+                        if captcha_rejected:
+                            raise CaptchaRejectedError(
+                                f"Facebook rejected the CAPTCHA token after "
+                                f"{self.max_captcha_attempts} attempts"
+                            )
+
+                        raise CaptchaFailedToSolveError(
+                            f"CAPTCHA solver failed to provide a token after "
+                            f"{self.max_captcha_attempts} attempts"
+                        )
+
+
+                # 2FA Challenge
+                elif xfb_two_factor_login_default_method == "TOTP":
+                    is_2fa_enabled = True 
+
+                    fb_dtsg = json.loads(unquote(checkpoint))["n"]
+                    self.csrf_token = fb_dtsg
+                    self._login_state = LoginState.TWO_FACTOR_AUTHENTICATING
+
+                    two_factor_login_graphql = UseTwoFactorLoginValidateCodeMutationGraphQL(self)
+
+                    for attempt in range(1, self.max_2fa_attempts + 1):
+                        method, otp = self._on_2fa()
+                        res = two_factor_login_graphql.send(
+                            method=method,
+                            otp=otp,
+                            encryptedContext=encrypted_context,
+                            user_agent=self.user_agent,
+                        )
+                        parsed = self.parse_graphql_response(res.text).parsed_data
+                        if parsed.is_code_valid:
+                            break
+
+                        self.progress(
+                            f"Incorrect 2FA code ({attempt}/{self.max_2fa_attempts}) attempts"
+                        )
+                    else:
+                        raise TwoFactorAuthenticationError(
+                            f"2FA failed after {self.max_2fa_attempts} attempts"
+                        )
+                    
+                else:
+                    raise UnsupportedChallengeError(
+                        f"Unsupported challenge method: {xfb_two_factor_login_default_method}"
+                    )
+                
+            self.progress("Successfully Logged in")
+            self.csrf_token = None # New csrf Token needed
+            self._save_cookies()
+
+            if is_2fa_enabled:
+                remember_device_graphql = useTwoFactorLoginRememberBrowserMutationGraphQL(self)
+                remember_device_graphql.send()
+        finally:
+            self._in_login_state = False
+
+    # def _logout_account(self):
+    #     logout_info_graphql = CometProfileSwitcherListQueryGraphQL(self)
+    #     res_logout_info_graphql = logout_info_graphql.send()
+    #     parsed_logout_info_graphql:  ParserLogOutInfo = self.parse_graphql_response(res_logout_info_graphql.text).parsed_data
+
+    #     self.session.post("https://web.facebook.com/logout.php", data={
+    #         "h": parsed_logout_info_graphql.logout_hash,
+    #         "ref": "mb",
+    #     })
 
     # ------------------------------------------------------------------
     # Debug saving
@@ -594,8 +1016,6 @@ class FacebookContext:
             f.write(response.text)
 
         post_data = response.request.body or ""
-
-        from urllib.parse import parse_qs
 
         # requests may give us bytes here
         if isinstance(post_data, bytes):
@@ -1535,4 +1955,337 @@ class AdLibraryAdCollationDetailsQueryGraphQL(FacebookGraphQL):
         variables = dict(self.VARIABLES)
         variables["collationGroupID"] = collationGroupID
         variables["forwardCursor"] = cursor
+        return super().send(variables)
+
+class CAAFetaAYMHPasswordEntryQueryGraphQL(FacebookGraphQL):
+    """Get Login Prerequisite Info"""
+
+    OPERATION_NAME = (
+        "CAAFetaAYMHPasswordEntryQuery"
+    )
+    REFERENCE_PAGE_URL = "https://www.facebook.com/ajax/bootloader-endpoint/?modules=CAAFetaAYMHPasswordDialog.react"
+
+    VARIABLES = {
+        "includePasskeyAuth":False,
+        "passkeyUserId":None
+    }
+
+    def send(self):
+        variables = dict(self.VARIABLES)
+        return super().send(variables)
+
+class UseCDSWebLoginMutationGraphQL(FacebookGraphQL):
+    """Login"""
+
+    OPERATION_NAME = (
+        "useCDSWebLoginMutation"
+    )
+    REFERENCE_PAGE_URL = "https://www.facebook.com/ajax/bootloader-endpoint/?modules=CAALoginHomepageLoginFormBase.react"
+
+    VARIABLES = {
+        "input": {
+            "actor_id": "0",
+            "client_mutation_id": "1",
+            "access_flow_version": "pre_mt_behavior",
+            "account_recovery_entry_point": None,
+            "app": "facebook",
+            "auth_domain_data_key": None,
+            "caa_login_request_extra_info": {
+                "ab_test_data": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB",
+                "shared_prefs_data": None,
+                "cuid": "",
+                "guid": None,
+                "jazoest": None,
+                "lgndim": None,
+                "lgnjs": None,
+                "lgnrnd": None,
+                "locale": "en_GB",
+                "login_source": "comet_headerless_login",
+                "lsd": None,
+                "next": "",
+                "prefill_contact_point": "",
+                "prefill_source": "",
+                "prefill_type": "",
+                "skstamp": "",
+                "timezone": None,
+            },
+            "credential_type": "password",
+            "dyi_job_id": "",
+            "enc_password": {
+                "sensitive_string_value": None,
+            },
+            "event_request_id": None,
+            "identifier": None,
+            "ig_web_device_id": None,
+            "initial_request_id": "1",
+            "lids": None,
+            "login_source": "COMET_HEADERLESS_LOGIN",
+            "next": None,
+            "passkey_payload": None,
+            "password": {
+                "sensitive_string_value": None,
+            },
+            "persistent": True,
+            "query_params": "{}",
+            "trusted_device_records": "{}",
+            "use_uid_to_login": False,
+            "waterfall_id": None,
+        },
+        "scale": 1,
+    }
+
+    def send(self, identifier: str, password: str, user_agent: str, csrf_token: str, lgnrnd: str, public_key: str, key_id: int):
+
+        def encode_lgndim(width, height, aw, ah, depth=24):
+            return base64.b64encode(
+                json.dumps({
+                    "w": width,
+                    "h": height,
+                    "aw": aw,
+                    "ah": ah,
+                    "c": depth
+                }, separators=(",", ":")).encode()
+            ).decode()
+
+
+        sensitive_string_value = encrypt_password(public_key,key_id,password)
+
+        variables = dict(self.VARIABLES)
+
+        variables["input"]["caa_login_request_extra_info"]["shared_prefs_data"] = base64.b64encode(json.dumps(spoof_signals(user_agent=user_agent)).encode("utf-8")).decode("ascii")
+        variables["input"]["caa_login_request_extra_info"]["guid"] = "f" + format(secrets.randbits(32), "08x") + format(secrets.randbits(32), "08x")
+        variables["input"]["caa_login_request_extra_info"]["jazoest"] = "2" + str(sum(ord(c) for c in csrf_token))
+        variables["input"]["caa_login_request_extra_info"]["lgndim"] = encode_lgndim(1536, 864, 1536, 816, 24)
+        variables["input"]["caa_login_request_extra_info"]["lgnjs"] = str(int(time.time()))
+        variables["input"]["caa_login_request_extra_info"]["lgnrnd"] = lgnrnd
+        variables["input"]["caa_login_request_extra_info"]["lsd"] = csrf_token
+        variables["input"]["caa_login_request_extra_info"]["timezone"] = str(-int(datetime.now().astimezone().utcoffset().total_seconds() / 60))
+        variables["input"]["enc_password"]["sensitive_string_value"] = sensitive_string_value
+        variables["input"]["identifier"] = identifier
+        variables["input"]["event_request_id"] = str(uuid.uuid4())
+        variables["input"]["password"]["sensitive_string_value"] = sensitive_string_value
+        variables["input"]["waterfall_id"] = str(uuid.uuid4())
+
+        return super().send(variables)
+
+class UseTwoStepVerificationArkoseCaptchaValidateGraderMutationGraphQL(FacebookGraphQL):
+    """Arkose Captcha Token Submit"""
+
+    OPERATION_NAME = (
+        "useTwoStepVerificationArkoseCaptchaValidateGraderMutation"
+    )
+    REFERENCE_PAGE_URL = "https://www.facebook.com/ajax/bootloader-endpoint/?modules=TwoStepVerificationRoot.react"
+
+    VARIABLES = {
+        "captcha_response": False,
+        "encryptedContext": None,
+        "shared_prefs_data": None,
+    }
+
+    def send(self, user_agent:str, captcha_response: str, encryptedContext:str):
+
+        variables = dict(self.VARIABLES)
+        variables["captcha_response"] = captcha_response
+        variables["encryptedContext"] = encryptedContext
+        variables["shared_prefs_data"] = base64.b64encode(json.dumps(spoof_signals(user_agent=user_agent)).encode("utf-8")).decode("ascii")
+        return super().send(variables)
+
+class UseTwoStepVerificationGoogleReCaptchaValidateGraderMutationGraphQL(FacebookGraphQL):
+    """Google Recaptcha Captcha Token Submit"""
+
+    OPERATION_NAME = (
+        "useTwoStepVerificationGoogleReCaptchaValidateGraderMutation"
+    )
+    REFERENCE_PAGE_URL = "https://www.facebook.com/ajax/bootloader-endpoint/?modules=TwoStepVerificationRoot.react"
+
+    VARIABLES = {
+        "captcha_response": False,
+        "encryptedContext": None,
+        "shared_prefs_data": None,
+    }
+
+    def send(self, user_agent:str, captcha_response: str, encryptedContext:str):
+
+        variables = dict(self.VARIABLES)
+        variables["captcha_response"] = captcha_response
+        variables["encryptedContext"] = encryptedContext
+        variables["shared_prefs_data"] = base64.b64encode(json.dumps(spoof_signals(user_agent=user_agent)).encode("utf-8")).decode("ascii")
+        return super().send(variables)
+
+class UseTwoStepVerificationTextCaptchaValidateCodeMutationGraphQL(FacebookGraphQL):
+    """Text Captcha Token Submit"""
+
+    OPERATION_NAME = (
+        "useTwoStepVerificationTextCaptchaValidateCodeMutation"
+    )
+    REFERENCE_PAGE_URL = "https://www.facebook.com/ajax/bootloader-endpoint/?modules=TwoStepVerificationRoot.react"
+
+    VARIABLES = {
+        "captcha_response": False,
+        "encryptedContext": None,
+        "persist_data": None,
+        "is_web": True,
+        "shared_prefs_data": None,
+    }
+
+    def send(self, user_agent:str, captcha_response: str, encryptedContext: str, persist_data: str):
+
+        variables = dict(self.VARIABLES)
+        variables["captcha_response"] = captcha_response
+        variables["encryptedContext"] = encryptedContext
+        variables["persist_data"] = persist_data
+        variables["shared_prefs_data"] = base64.b64encode(json.dumps(spoof_signals(user_agent=user_agent)).encode("utf-8")).decode("ascii")
+        return super().send(variables)
+
+class UseTwoStepVerificationTextCaptchaNewCodeMutationGraphQL(FacebookGraphQL):
+    """Text Captcha Token Renew"""
+
+    OPERATION_NAME = (
+        "useTwoStepVerificationTextCaptchaNewCodeMutation"
+    )
+    REFERENCE_PAGE_URL = "https://www.facebook.com/ajax/bootloader-endpoint/?modules=TwoStepVerificationRoot.react"
+
+    VARIABLES = {
+        "encrypted_context": None,
+        "persist_data": None,
+    }
+
+    def send(self, encryptedContext: str, persist_data: str):
+
+        variables = dict(self.VARIABLES)
+        variables["encrypted_context"] = encryptedContext
+        variables["persist_data"] = persist_data
+        return super().send(variables)
+
+# class CometProfileSwitcherListQueryGraphQL(FacebookGraphQL):
+#     """Logged Out Query"""
+
+#     OPERATION_NAME = (
+#         "CometProfileSwitcherListQuery"
+#     )
+#     REFERENCE_PAGE_URL = "https://www.facebook.com/ajax/bootloader-endpoint/?modules=CometSettingsDropdownList.react"
+
+#     VARIABLES = {
+#         "enable_lar_eligibility_check": True,
+#         "scale": 1,
+#     }
+
+#     def send(self):
+
+#         variables = dict(self.VARIABLES)
+
+#         return super().send(variables)
+
+# class ConversationalSupport2FAChatExperienceQueryGraphQL(FacebookGraphQL):
+#     """2FA Initiate"""
+
+#     OPERATION_NAME = (
+#         "ConversationalSupport2FAChatExperienceQuery"
+#     )
+#     REFERENCE_PAGE_URL = "https://www.facebook.com/ajax/bootloader-endpoint/?modules=ConversationalSupport2FAChatExperience.react"
+
+#     VARIABLES = {
+#         "request":{
+#             "encrypted_context": None,
+#             "existing_token": None,
+#         }
+
+#     }
+
+#     def send(self, encryptedContext):
+
+#         variables = dict(self.VARIABLES)
+#         variables["encryptedContext"] = encryptedContext
+
+#         return super().send(variables)
+
+class UseTwoFactorLoginValidateCodeMutationGraphQL(FacebookGraphQL):
+    """Submit OTP"""
+
+    OPERATION_NAME = (
+        "useTwoFactorLoginValidateCodeMutation"
+    )
+    REFERENCE_PAGE_URL = "https://www.facebook.com/ajax/bootloader-endpoint/?modules=TwoStepVerificationRoot.react"
+
+    VARIABLES = {
+        "code": {
+            "sensitive_string_value": None
+        },
+        "method": "TOTP", # TOTP BACKUP_CODES WHATSAPP
+        "flow": "TWO_FACTOR_LOGIN",
+        "encryptedContext": None,
+        "maskedContactPoint": None,
+        "next_uri": None,
+        "shared_prefs_data": None,
+        "trust_this_device": None,
+        "logging_data": None
+
+    }
+
+    def send(self, method: Literal["TOTP", "BACKUP_CODES"] , otp: str, encryptedContext: str, user_agent: str):
+
+        variables = dict(self.VARIABLES)
+        variables["method"] = method
+        variables["code"]["sensitive_string_value"] = otp
+        variables["encryptedContext"] = encryptedContext
+        variables["shared_prefs_data"] = base64.b64encode(json.dumps(spoof_signals(user_agent=user_agent)).encode("utf-8")).decode("ascii")
+
+        return super().send(variables)
+
+# class TwoStepVerificationChallengePickerDialogQueryGraphQL(FacebookGraphQL):
+#     """List 2FA methods"""
+
+#     OPERATION_NAME = (
+#         "TwoStepVerificationChallengePickerDialogQuery"
+#     )
+#     REFERENCE_PAGE_URL = "https://www.facebook.com/ajax/bootloader-endpoint/?modules=TwoStepVerificationRoot.react"
+
+#     VARIABLES = {
+
+#         "encryptedContext": None,
+#     }
+
+#     def send(self, encryptedContext: str):
+
+#         variables = dict(self.VARIABLES)
+#         variables["encryptedContext"] = encryptedContext
+
+#         return super().send(variables)
+
+# class UseTwoStepVerificationSendCodeMutationGraphQL(FacebookGraphQL):
+#     """Trigger Send OTP"""
+
+#     OPERATION_NAME = (
+#         "useTwoStepVerificationSendCodeMutation"
+#     )
+#     REFERENCE_PAGE_URL = "https://www.facebook.com/ajax/bootloader-endpoint/?modules=TwoStepVerificationRoot.react"
+
+#     VARIABLES = {
+
+#         "encryptedContext": None,
+#         "challenge": None, # WHATSAPP SMS
+#         "maskedContactPoint": "",
+#     }
+
+#     def send(self, challenge: str, encryptedContext: str):
+
+#         variables = dict(self.VARIABLES)
+#         variables["challenge"] = challenge
+#         variables["encryptedContext"] = encryptedContext
+
+#         return super().send(variables)
+
+class useTwoFactorLoginRememberBrowserMutationGraphQL(FacebookGraphQL):
+    """Remember Device"""
+
+    OPERATION_NAME = (
+        "useTwoFactorLoginRememberBrowserMutation"
+    )
+    REFERENCE_PAGE_URL = "https://www.facebook.com/ajax/bootloader-endpoint/?modules=TwoStepVerificationTwoFactorRememberBrowserRoot.react"
+
+    VARIABLES = {}
+
+    def send(self):
+
+        variables = dict(self.VARIABLES)
         return super().send(variables)
