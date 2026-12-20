@@ -480,27 +480,14 @@ class ParserTextCaptchaRenewRes(_Base):
     captcha_persist_data: Optional[str] = None
     text_captcha_image_uri: Optional[str] = None
 
-# class ParserLogOutInfo(_Base):
-#     type: Literal["logout_info"] = "logout_info"
-#     logout_hash: Optional[str] = None
-
 class ParserOtpRes(_Base):
     type: Literal["otp_res"] = "otp_res"
     is_code_valid: Optional[bool] = None
-    # error_message: Optional[str] = None
-
-# class ParserSendOtpNotifRes(_Base):
-#     type: Literal["send_otp_notif_res"] = "send_otp_notif_res"
-#     is_success: Optional[bool] = None
-#     error_message: Optional[str] = None
 
 class ParserRememberDeviceRes(_Base):
     type: Literal["remember_device_res"] = "remember_device_res"
     is_success: Optional[bool] = None
 
-# class Parser2faChallengePicker(_Base):
-#     type: Literal["2fa_challange_picker"] = "2fa_challange_picker"
-#     methods: Optional[List[str]] = None
 # ---------- pages ----------
 
 class ParserCollectionPage(_Base):

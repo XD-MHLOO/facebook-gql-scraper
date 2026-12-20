@@ -61,11 +61,14 @@ The scraper supports two modes:
 
 #### Export Facebook cookies (Authenticated mode)
 
+This quick-start guide uses an exported cookie file for authentication. For automated login with credentials, see [Authentication](https://XD-MHLOO.github.io/facebook-gql-scraper/facebook-context#authentication).
+
 Export your Facebook session cookies as JSON and save them as
 `facebook_cookies.json` in your working directory.
 
 - Firefox: [Cookie-Editor](https://addons.mozilla.org/en-US/firefox/addon/cookie-editor/)
 - Windows: [EditThisCookie (V3)](https://chromewebstore.google.com/detail/ojfebgpkimhlhcblbalbfjblapadhbol?utm_source=item-share-cb)
+
 
 See [How to Identify a Facebook URL](https://XD-MHLOO.github.io/facebook-gql-scraper/how-to-identify-a-facebook-url) if you don't know how to find the identifier from a Facebook URL.
 
@@ -75,7 +78,7 @@ See [How to Identify a Facebook URL](https://XD-MHLOO.github.io/facebook-gql-scr
 import facebook_gql_scraper as fgs
 
 # Authenticated mode
-ctx = fgs.FacebookContext(cookies_file="facebook_cookies.json")
+ctx = fgs.FacebookContext(login=True, cookies_file="facebook_cookies.json")
 
 # Anonymous mode (omit cookies_file)
 # ctx = fgs.FacebookContext()

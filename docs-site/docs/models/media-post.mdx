@@ -85,7 +85,7 @@ Instance methods that fetch collections return a [`PaginatedIterator`](/paginate
 import facebook_gql_scraper as fgs
 from itertools import islice
 
-context = fgs.FacebookContext(cookies_file="facebook_cookies.json")
+context = fgs.FacebookContext(login=True, cookies_file="facebook_cookies.json")
 
 # Fetch a media post directly by ID
 mp = fgs.MediaPost.from_media_post_id(context, media_post_id="1109890145162796")

@@ -20,7 +20,7 @@ from requests.cookies import create_cookie
 from . import __version__
 from .encrypt_password import encrypt_password
 from .exceptions import (
-    CaptchaFailedToSolveError,
+    CaptchaSolvingFailedError,
     CaptchaRejectedError,
     CaptchaRequiredError,
     DocIdStillInvalidError,
@@ -33,7 +33,7 @@ from .exceptions import (
     RateLimitExceededError,
     SchemaChangedError,
     SessionExpiredError,
-    TwoFactorAuthenticationError,
+    TwoFactorAuthenticationFailedError,
     UnsupportedChallengeError,
 )
 from .facebookConsolidater import consolidate_jsonl
@@ -838,7 +838,7 @@ class FacebookContext:
                     text_captcha_image_uri = None
                     captcha_audio_uri = None
                     persist_data = None
-                    
+
                     if xfb_two_factor_login_default_method == "TEXT_CAPTCHA":
                         m = re.search(r'"text_captcha_image_uri":"([^"]+)"', checkpoint_response.text)
                         text_captcha_image_uri = m.group(1).replace(r"\/", "/")
@@ -910,7 +910,7 @@ class FacebookContext:
                                 f"{self.max_captcha_attempts} attempts"
                             )
 
-                        raise CaptchaFailedToSolveError(
+                        raise CaptchaSolvingFailedError(
                             f"CAPTCHA solver failed to provide a token after "
                             f"{self.max_captcha_attempts} attempts"
                         )
@@ -942,7 +942,7 @@ class FacebookContext:
                             f"Incorrect 2FA code ({attempt}/{self.max_2fa_attempts}) attempts"
                         )
                     else:
-                        raise TwoFactorAuthenticationError(
+                        raise TwoFactorAuthenticationFailedError(
                             f"2FA failed after {self.max_2fa_attempts} attempts"
                         )
                     
@@ -960,16 +960,6 @@ class FacebookContext:
                 remember_device_graphql.send()
         finally:
             self._in_login_state = False
-
-    # def _logout_account(self):
-    #     logout_info_graphql = CometProfileSwitcherListQueryGraphQL(self)
-    #     res_logout_info_graphql = logout_info_graphql.send()
-    #     parsed_logout_info_graphql:  ParserLogOutInfo = self.parse_graphql_response(res_logout_info_graphql.text).parsed_data
-
-    #     self.session.post("https://web.facebook.com/logout.php", data={
-    #         "h": parsed_logout_info_graphql.logout_hash,
-    #         "ref": "mb",
-    #     })
 
     # ------------------------------------------------------------------
     # Debug saving
@@ -2157,48 +2147,6 @@ class UseTwoStepVerificationTextCaptchaNewCodeMutationGraphQL(FacebookGraphQL):
         variables["persist_data"] = persist_data
         return super().send(variables)
 
-# class CometProfileSwitcherListQueryGraphQL(FacebookGraphQL):
-#     """Logged Out Query"""
-
-#     OPERATION_NAME = (
-#         "CometProfileSwitcherListQuery"
-#     )
-#     REFERENCE_PAGE_URL = "https://www.facebook.com/ajax/bootloader-endpoint/?modules=CometSettingsDropdownList.react"
-
-#     VARIABLES = {
-#         "enable_lar_eligibility_check": True,
-#         "scale": 1,
-#     }
-
-#     def send(self):
-
-#         variables = dict(self.VARIABLES)
-
-#         return super().send(variables)
-
-# class ConversationalSupport2FAChatExperienceQueryGraphQL(FacebookGraphQL):
-#     """2FA Initiate"""
-
-#     OPERATION_NAME = (
-#         "ConversationalSupport2FAChatExperienceQuery"
-#     )
-#     REFERENCE_PAGE_URL = "https://www.facebook.com/ajax/bootloader-endpoint/?modules=ConversationalSupport2FAChatExperience.react"
-
-#     VARIABLES = {
-#         "request":{
-#             "encrypted_context": None,
-#             "existing_token": None,
-#         }
-
-#     }
-
-#     def send(self, encryptedContext):
-
-#         variables = dict(self.VARIABLES)
-#         variables["encryptedContext"] = encryptedContext
-
-#         return super().send(variables)
-
 class UseTwoFactorLoginValidateCodeMutationGraphQL(FacebookGraphQL):
     """Submit OTP"""
 
@@ -2231,49 +2179,6 @@ class UseTwoFactorLoginValidateCodeMutationGraphQL(FacebookGraphQL):
         variables["shared_prefs_data"] = base64.b64encode(json.dumps(spoof_signals(user_agent=user_agent)).encode("utf-8")).decode("ascii")
 
         return super().send(variables)
-
-# class TwoStepVerificationChallengePickerDialogQueryGraphQL(FacebookGraphQL):
-#     """List 2FA methods"""
-
-#     OPERATION_NAME = (
-#         "TwoStepVerificationChallengePickerDialogQuery"
-#     )
-#     REFERENCE_PAGE_URL = "https://www.facebook.com/ajax/bootloader-endpoint/?modules=TwoStepVerificationRoot.react"
-
-#     VARIABLES = {
-
-#         "encryptedContext": None,
-#     }
-
-#     def send(self, encryptedContext: str):
-
-#         variables = dict(self.VARIABLES)
-#         variables["encryptedContext"] = encryptedContext
-
-#         return super().send(variables)
-
-# class UseTwoStepVerificationSendCodeMutationGraphQL(FacebookGraphQL):
-#     """Trigger Send OTP"""
-
-#     OPERATION_NAME = (
-#         "useTwoStepVerificationSendCodeMutation"
-#     )
-#     REFERENCE_PAGE_URL = "https://www.facebook.com/ajax/bootloader-endpoint/?modules=TwoStepVerificationRoot.react"
-
-#     VARIABLES = {
-
-#         "encryptedContext": None,
-#         "challenge": None, # WHATSAPP SMS
-#         "maskedContactPoint": "",
-#     }
-
-#     def send(self, challenge: str, encryptedContext: str):
-
-#         variables = dict(self.VARIABLES)
-#         variables["challenge"] = challenge
-#         variables["encryptedContext"] = encryptedContext
-
-#         return super().send(variables)
 
 class useTwoFactorLoginRememberBrowserMutationGraphQL(FacebookGraphQL):
     """Remember Device"""

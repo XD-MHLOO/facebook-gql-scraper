@@ -68,7 +68,7 @@ A Facebook comment.
 ```python
 import facebook_gql_scraper as fgs
 
-context = fgs.FacebookContext(cookies_file="facebook_cookies.json")
+context = fgs.FacebookContext(login=True, cookies_file="facebook_cookies.json")
 
 post = fgs.Post.from_post_id(context, post_id="253053527513133")
 

@@ -109,7 +109,7 @@ class CaptchaRejectedError(FacebookGqlScraperException):
     """Facebook rejected the captcha token returned by ``on_captcha``."""
 
 # Two-factor 
-class TwoFactorAuthenticationError(FacebookGqlScraperException):
+class TwoFactorAuthenticationFailedError(FacebookGqlScraperException):
     """Facebook two-factor authentication still incorrect after the maximum number of attempts."""
 
 # ---------- invalid usage ----------

@@ -1958,12 +1958,6 @@ def parse_renew_textcaptcha_res(data: dict) -> ParserTextCaptchaRenewRes:
         text_captcha_image_uri = xfb_set_up_new_text_captcha_details.get("text_captcha_image_uri")
     )
 
-# def parse_logout_info(data: dict) -> ParserLogOutInfo:
-#     data = data.get("data")
-#     return ParserLogOutInfo(
-#         logout_hash = data.get("viewer").get("logout_hash"),
-#     )
-
 def parse_otp_res(data: dict) -> ParserOtpRes:
     data = data.get("data")
     xfb_two_factor_login_validate_code = data.get("xfb_two_factor_login_validate_code")
@@ -1974,24 +1968,6 @@ def parse_otp_res(data: dict) -> ParserOtpRes:
     return ParserOtpRes(
         is_code_valid = is_code_valid,
     )
-
-
-# def parse_2fa_challenge_picker(data: dict) -> Parser2faChallengePicker:
-#     data = data.get("data")
-#     xfb_two_factor_login_methods = data.get("xfb_two_factor_login_methods")
-
-#     return Parser2faChallengePicker(
-#         methods = [ m.get("method")  for m in  xfb_two_factor_login_methods.get("methods") ],
-#     )
-
-# def parse_send_otp_notif_res(data: dict) -> ParserSendOtpNotifRes:
-#     data = data.get("data")
-#     xfb_two_step_verification_send_notification = data.get("xfb_two_step_verification_send_notification")
-
-#     return ParserSendOtpNotifRes(
-#         is_success = xfb_two_step_verification_send_notification.get("is_code_valid"),
-#         error_message = xfb_two_step_verification_send_notification.get("error_message"),
-#     )
 
 def parse_remember_device_res(data: dict) -> ParserRememberDeviceRes:
     data = data.get("data")
@@ -2256,44 +2232,17 @@ def parse_facebook_payload(json_input) -> Optional[ParsedResponse]:
             parsed_data=parse_renew_textcaptcha_res(data),
         )
 
-    # Account Logout info
-    
-    # if "logout_whitelist" in data_block:
-    #     return ParsedResponse(
-    #         operation="CometProfileSwitcherListQuery",
-    #         parsed_data=parse_logout_info(data),
-    #     )
-
     if "xfb_two_factor_login_validate_code" in data_block:
         return ParsedResponse(
             operation="useTwoFactorLoginValidateCodeMutation",
             parsed_data=parse_otp_res(data),
         )
 
-    # if "xfb_two_factor_login_methods" in data_block:
-    #     return ParsedResponse(
-    #         operation="TwoStepVerificationChallengePickerDialogQuery",
-    #         parsed_data=parse_2fa_challenge_picker(data),
-    #     )
-
-    # if "xfb_two_step_verification_send_notification" in data_block:
-    #     return ParsedResponse(
-    #         operation="useTwoStepVerificationSendCodeMutation",
-    #         parsed_data=parse_send_otp_notif_res(data),
-    #     )
-
     if "xfb_two_factor_login_remember_browser" in data_block:
         return ParsedResponse(
             operation="useTwoFactorLoginRememberBrowserMutationGraphQL",
             parsed_data=parse_remember_device_res(data),
         )
-    
-    # if "init_conversational_support_attempt_for_2fa" in data_block:
-    #     return ParsedResponse(
-    #         operation="ConversationalSupport2FAChatExperienceQuery",
-    #         parsed_data={},
-    #     )
-
 
     # Unrecognized Schema
     return None

@@ -131,7 +131,7 @@ Advertiser verification and contact details. - Politic and Issue Ads Only
 ```python
 import facebook_gql_scraper as fgs
 
-context = fgs.FacebookContext(cookies_file="facebook_cookies.json")
+context = fgs.FacebookContext(login=True, cookies_file="facebook_cookies.json")
 
 ad = fgs.Advertisement.from_ad_id(context, ad_id="1145379027885091")
 print(ad.id, ad.is_active, ad.advertiser.display_name)

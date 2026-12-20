@@ -115,7 +115,7 @@ Resolve an id without knowing whether it is a post or a media post:
 ```python
 import facebook_gql_scraper as fgs
 
-context = fgs.FacebookContext(cookies_file="facebook_cookies.json")
+context = fgs.FacebookContext(login=True, cookies_file="facebook_cookies.json")
 
 item = fgs.PostBase.from_any_id(context, "1477518704237899")
 
