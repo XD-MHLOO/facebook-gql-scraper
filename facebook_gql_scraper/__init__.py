@@ -30,6 +30,8 @@ from .structures import (
 )
 
 from .facebookGraphql import (
+    LoginState as LoginState,
+    CaptchaProps as CaptchaProps,
     FacebookContext as FacebookContext,
 )
 

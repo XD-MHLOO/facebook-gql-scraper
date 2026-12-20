@@ -455,6 +455,39 @@ class ParserPageRefAdOthers(_Base):
 
     ad_count: Optional[int] = None
 
+# Auth
+class ParserCaaLoginForm(_Base):
+    type: Literal["caa_login_form"] = "caa_login_form"
+    # lsd: Optional[str] = None
+    lgnrnd: Optional[str] = None
+    public_key: Optional[str] = None
+    key_id: Optional[int] = None
+
+class ParserCaaLoginWeb(_Base):
+    type: Literal["caa_login_web"] = "caa_login_web"
+    error_code: Optional[int] = None
+    error_message: Optional[str] = None
+    redirect_uri: Optional[str] = None
+
+class ParserCaptchaRes(_Base):
+    type: Literal["captcha_res"] = "captcha_res"
+    is_success: Optional[bool] = None
+    redirect_uri: Optional[str] = None
+
+class ParserTextCaptchaRenewRes(_Base):
+    type: Literal["text_captcha_renew_res"] = "text_captcha_renew_res"
+    captcha_audio_uri: Optional[str] = None
+    captcha_persist_data: Optional[str] = None
+    text_captcha_image_uri: Optional[str] = None
+
+class ParserOtpRes(_Base):
+    type: Literal["otp_res"] = "otp_res"
+    is_code_valid: Optional[bool] = None
+
+class ParserRememberDeviceRes(_Base):
+    type: Literal["remember_device_res"] = "remember_device_res"
+    is_success: Optional[bool] = None
+
 # ---------- pages ----------
 
 class ParserCollectionPage(_Base):

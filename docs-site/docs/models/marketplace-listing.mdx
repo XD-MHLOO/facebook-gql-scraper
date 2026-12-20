@@ -143,7 +143,7 @@ A partner listing, e.g. eBay. Has <code>partner_seller</code> and shipping metad
 ```python
 import facebook_gql_scraper as fgs
 
-context = fgs.FacebookContext(cookies_file="facebook_cookies.json")
+context = fgs.FacebookContext(login=True, cookies_file="facebook_cookies.json")
 
 listing = fgs.MarketplaceListing.from_listing_id(context, listing_id="123456789876789")
 

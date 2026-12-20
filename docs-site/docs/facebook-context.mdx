@@ -11,43 +11,187 @@ import { Props, Prop } from '@site/src/components/Props';
 
 A Facebook request context.
 
-Manages the shared session, cookies, and GraphQL request state.
+Manages the shared HTTP session, cookies, authentication, and GraphQL request state.
 
 ## Constructor
 
 Creates a Facebook request context.
 
-<code className="signature">FacebookContext(cookies_file, state_file, user_agent, proxy, quiet, debug, debug_dir)</code>
+```python
+FacebookContext(
+    login=False,
+    credentials=None,
+    cookies_file="facebook_cookies.json",
+    state_file="facebook_state.json",
+    user_agent=None,
+    on_captcha=None,
+    on_2fa=None,
+    max_captcha_attempts=10,
+    max_2fa_attempts=10,
+    proxy=None,
+    quiet=False,
+    debug=False,
+    debug_dir="graphql_debug",
+)
+```
+
+## Authentication
+
+`FacebookContext` supports anonymous and authenticated requests.
+
+### Anonymous mode
+
+By default, `login=False`, so no cookies are loaded and credential-based login is disabled.
+
+- No Facebook account or cookie file required.
+- Access is limited to publicly available data.
+- Requests may be subject to stricter rate limits.
+- Returned data may be incomplete.
+
+### Authenticated mode
+
+To enable authenticated requests, specify `login=True`.
+
+```python
+context = fgs.FacebookContext(
+    login=True,
+    cookies_file="facebook_cookies.json",
+)
+```
+
+There are two ways to use authenticated mode:
+
+#### 1. Manual cookies
+
+Provide an existing Facebook cookies JSON file.
+
+```python
+context = fgs.FacebookContext(
+    login=True,
+    cookies_file="facebook_cookies.json",
+)
+```
+
+- Uses the supplied cookies to authenticate requests.
+- Does not automatically log in again when the session expires.
+- If the cookies become invalid or expire, authentication fails and you must provide an updated cookie file.
+
+This option is suitable when you prefer to manage your Facebook session and cookies yourself.
+
+#### 2. Automatic re-login
+
+To enable automatic re-login when the existing session expires, provide your Facebook credentials.
+
+```python
+context = fgs.FacebookContext(
+    login=True,
+    credentials=("user@example.com", "your_password"),
+    cookies_file="facebook_cookies.json",
+    on_captcha=my_captcha_handler,
+    on_2fa=my_2fa_handler,
+)
+```
+<a
+  href="https://github.com/XD-MHLOO/facebook-gql-scraper/blob/main/tests/test_facebook_scraper.py#L52"
+  target="_blank"
+  rel="noopener noreferrer"
+  style={{
+    color: "#efd69a",
+    textDecoration: "underline",
+    fontWeight: 600
+  }}
+>
+  View the implementation example (on_captcha & on_2fa) ↗
+</a>
+
+When the session is unauthenticated, the scraper attempts to log in again using the supplied credentials.
 
 
-## Authentication modes
+Depending on the authentication challenges Facebook presents, additional callbacks may be required:
 
-- **Anonymous mode:** No cookie file required. Access is limited to public data. Subject to stricter rate limits, and returned data may be incomplete.
-- **Authenticated mode:** Requires a valid Facebook cookies JSON file. Provides access to more data, subject to account permissions, with significantly lower rate limits.
+- **`on_captcha`**: Callback for handling CAPTCHA challenges. No default handler is provided. It receives a [`CaptchaProps`](#captchaprops) object containing details about the CAPTCHA challenge and must return the solved CAPTCHA token as a `str`. Return an empty string (`""`) if solving fails.
+
+  ```python
+  def my_captcha_handler(props: fgs.CaptchaProps) -> str:
+      # Inspect props.captcha_type and other challenge details
+      # Solve the CAPTCHA and return its token
+      return captcha_token
+  ```
+
+  **`CaptchaProps` fields:**
+
+  | Attribute | Description |
+  |---|---|
+  | `captcha_type` | CAPTCHA type: `ARKOSE_CAPTCHA`, `GOOGLE_RECAPTCHA`, or `TEXT_CAPTCHA`. |
+  | `user_agent` | User-Agent used for the CAPTCHA request. |
+  | `response` | HTTP response containing the CAPTCHA challenge. |
+  | `consent_param` | Facebook consent token. |
+  | `iframe_url` | CAPTCHA iframe URL. |
+  | `sitekey` | Google reCAPTCHA site key. |
+  | `action` | Google reCAPTCHA action. |
+  | `pk` | Arkose Labs public key. |
+  | `surl` | Arkose Labs service URL. |
+  | `image_bytes` | CAPTCHA image data for `TEXT_CAPTCHA`. |
+  | `mp3_bytes` | CAPTCHA audio data for `TEXT_CAPTCHA`. |
+
+  Fields that do not apply to the current CAPTCHA type are `None`.
+
+- **`on_2fa`**: Callback for handling two-factor authentication. A default interactive handler is provided, which prompts for an OTP or backup code. You can provide your own handler to automate this process.
+
+  The callback takes no arguments and must return a tuple containing the authentication method and code:
+
+  ```python
+  def my_2fa_handler() -> tuple[Literal["TOTP", "BACKUP_CODES"], str]:
+      return "TOTP", generate_totp_code()
+  ```
+
+  Use `"TOTP"` for an authenticator-generated code or `"BACKUP_CODES"` for a Facebook backup code.
+
+If you want the entire login process to be automated, you must implement the required callbacks yourself.
+
+**Reusing cookies is recommended.** Providing a cookie file is optional. If you don't provide one, the scraper will automatically log in using your credentials. If you do provide one, the scraper will try to reuse the existing session first and only log in again when needed.
 
 ## Parameters
 
 <Props>
+  <Prop name="login" type="bool">
+    Whether to enable authenticated functionality. Defaults to `False`. When `True`, existing cookies are loaded (if provided), and credential login is enabled when credentials are supplied. When `False`, cookies are not loaded and credential login is disabled.
+  </Prop>
+  <Prop name="credentials" type="tuple[str, str] | None">
+    Tuple containing the Facebook email, phone number, or username and password, e.g. `("user@example.com", "mypassword")`. Required for automatic re-login.
+  </Prop>
   <Prop name="cookies_file" type="str | None">
-    Path to the Facebook cookies JSON file. Optional. When provided, the scraper uses the supplied Facebook session cookies for authenticated requests. When omitted, requests are made without logging in.
+    Path to the Facebook cookies JSON file. Defaults to `"facebook_cookies.json"`. When `login=True`, existing cookies are loaded if a file is provided.
   </Prop>
   <Prop name="state_file" type="str">
-    Path where request state is persisted between runs. Defaults to <code>"facebook_state.json"</code>.
+    Path where request state is persisted between runs. Defaults to `"facebook_state.json"`. Stores GraphQL document IDs and parameters for reuse.
   </Prop>
   <Prop name="user_agent" type="str | None">
-    User-Agent for Facebook requests. When not provided, a fallback default is used.
+    User-Agent used for Facebook requests. When omitted, a fallback default is used.
+  </Prop>
+  <Prop name="on_captcha" type="Callable[[CaptchaProps], str] | None">
+    Callback invoked when Facebook presents a CAPTCHA challenge. Receives a `CaptchaProps` object and must return the CAPTCHA solution token as a string, or an empty string if solving fails. No default handler is provided.
+  </Prop>
+  <Prop name="on_2fa" type="Callable[[], tuple[Literal['TOTP', 'BACKUP_CODES'], str]] | None">
+    Callback invoked when Facebook requires two-factor authentication. Must return a tuple containing the authentication method (`"TOTP"` or `"BACKUP_CODES"`) and the corresponding code. A default interactive handler prompts for an OTP or backup code.
+  </Prop>
+  <Prop name="max_captcha_attempts" type="int">
+    Maximum number of CAPTCHA solving attempts. Defaults to `10`.
+  </Prop>
+  <Prop name="max_2fa_attempts" type="int">
+    Maximum number of two-factor authentication attempts. Defaults to `10`.
   </Prop>
   <Prop name="proxy" type="str | None">
-    Proxy URL for HTTP/HTTPS requests, e.g. <code>{`http://user:password@host:port`}</code>.
+    Proxy URL for Facebook HTTP/HTTPS requests, e.g. `http://user:password@host:port`.
   </Prop>
   <Prop name="quiet" type="bool">
-    When <code>True</code>, suppresses progress output. Defaults to <code>False</code>.
+    When `True`, suppresses progress output. Defaults to `False`.
   </Prop>
   <Prop name="debug" type="bool">
-    When <code>True</code>, saves every GraphQL request and response to disk. Defaults to <code>False</code>.
+    When `True`, saves GraphQL requests and responses to disk. Defaults to `False`.
   </Prop>
   <Prop name="debug_dir" type="str">
-    Directory where debug files are written. Defaults to <code>"graphql_debug"</code>.
+    Directory where debug files are written. Defaults to `"graphql_debug"`.
   </Prop>
 </Props>
 
@@ -55,7 +199,7 @@ Creates a Facebook request context.
 
 <Props>
   <Prop name="reload_cookies()" type="None">
-    Re-read <code>cookies_file</code> into the current session.
+    Re-read `cookies_file` into the current session.
   </Prop>
 </Props>
 
@@ -64,8 +208,14 @@ Creates a Facebook request context.
 ```python
 import facebook_gql_scraper as fgs
 
-context = fgs.FacebookContext(cookies_file="facebook_cookies.json")
+context = fgs.FacebookContext(
+    login=True,
+    cookies_file="facebook_cookies.json",
+)
 
 # Pass the context to any model constructor
-user = fgs.Profile.from_user_id(context, user_id="100084254631043")
+user = fgs.Profile.from_user_id(
+    context,
+    user_id="100084254631043",
+)
 ```

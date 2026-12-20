@@ -29,7 +29,7 @@ Use any cookie export extension, e.g.  [Cookie-Editor](https://addons.mozilla.or
 ```python
 import facebook_gql_scraper as fgs
 
-context = fgs.FacebookContext(cookies_file="facebook_cookies.json")
+context = fgs.FacebookContext(login=True, cookies_file="facebook_cookies.json")
 user = fgs.Profile.from_user_id(context, user_id="100084254631043")
 
 print(user.display_name, user.biography, user.followers_count)

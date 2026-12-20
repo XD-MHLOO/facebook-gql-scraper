@@ -97,7 +97,7 @@ The PFBID is resolved to an ID using regex matching. Prefer `from_post_id` when 
 ```python
 import facebook_gql_scraper as fgs
 
-context = fgs.FacebookContext(cookies_file="facebook_cookies.json")
+context = fgs.FacebookContext(login=True, cookies_file="facebook_cookies.json")
 
 post = fgs.Post.from_post_id(context, post_id="253053527513133")
 # Or from PFBID: post = fgs.Post.from_pfbid(ctx, pfbid="pfbid0qHZRZohg13A1DmZpkFvHr3yuv7y1heFNnNoijtvi5onn1ctx2sjM5rRgTMSh6EGql")

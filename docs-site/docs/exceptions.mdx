@@ -21,6 +21,40 @@ Base class for all errors raised by this library.
   </Prop>
 </Props>
 
+## Authentication errors
+
+<Props>
+  <Prop name="InvalidCredentialsError" type="Exception">
+    Facebook rejected the provided email, phone number, or username and password combination.
+    <br /> Inherits [`FacebookGqlScraperException`](#facebookgqlscraperexception).
+  </Prop>
+  <Prop name="UnsupportedChallengeError" type="Exception">
+    Facebook presented an authentication challenge that the library does not support.
+    <br /> Inherits [`FacebookGqlScraperException`](#facebookgqlscraperexception).
+  </Prop>
+  <Prop name="TwoFactorAuthenticationFailedError" type="Exception">
+    Two-factor authentication failed after the maximum number of attempts.
+    <br /> Inherits [`FacebookGqlScraperException`](#facebookgqlscraperexception).
+  </Prop>
+</Props>
+
+## CAPTCHA errors
+
+<Props>
+  <Prop name="CaptchaRequiredError" type="Exception">
+    Facebook requires CAPTCHA verification, but no `on_captcha` handler was provided.
+    <br /> Inherits [`FacebookGqlScraperException`](#facebookgqlscraperexception).
+  </Prop>
+  <Prop name="CaptchaSolvingFailedError" type="Exception">
+    The `on_captcha` handler failed to solve the CAPTCHA after the maximum number of attempts.
+    <br /> Inherits [`FacebookGqlScraperException`](#facebookgqlscraperexception).
+  </Prop>
+  <Prop name="CaptchaRejectedError" type="Exception">
+    Facebook rejected the CAPTCHA token returned by the `on_captcha` handler.
+    <br /> Inherits [`FacebookGqlScraperException`](#facebookgqlscraperexception).
+  </Prop>
+</Props>
+
 ## GraphQL request errors
 
 <Props>

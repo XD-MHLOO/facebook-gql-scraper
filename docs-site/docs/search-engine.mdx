@@ -119,7 +119,7 @@ Search the Meta Ad Library. Both methods below accept the same filters.
 ```python
 import facebook_gql_scraper as fgs
 
-context = fgs.FacebookContext(cookies_file="facebook_cookies.json")
+context = fgs.FacebookContext(login=True, cookies_file="facebook_cookies.json")
 
 engine = fgs.SearchEngine(context)
 
